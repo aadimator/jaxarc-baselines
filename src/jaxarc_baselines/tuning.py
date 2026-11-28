@@ -30,6 +30,7 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
@@ -242,12 +243,20 @@ class RunResult(NamedTuple):
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 TRUNC = re.compile(r"ACTOR - .*?Truncation rate: ([0-9.]+)")
 SUCCESS = re.compile(r"ACTOR - .*?\| Success rate: ([0-9.]+)")
+LENGTH = re.compile(r"ACTOR - .*?Episode length mean: ([0-9.]+)")
+ENTROPY = re.compile(r"TRAINER - .*?\bEntropy: (-?[0-9.]+(?:e[-+]?\d+)?)")
 
 
-def is_collapsed(submit_rates: list[float], truncation: list[float], k: int = 3) -> bool:
-    """Dev submit rate 0 and training truncation >= 99.9% at each of the last k evals."""
-    return (len(submit_rates) >= k and len(truncation) >= k
-            and all(s == 0 for s in submit_rates[-k:]) and all(t >= 99.9 for t in truncation[-k:]))
+def is_collapsed(submit_rates: list[float], truncation: list[float],
+                 lengths: Sequence[float] = (), entropies: Sequence[float] = (), k: int = 3) -> bool:
+    """Collapse per strategy-v4 §10a / §12b across the last k evaluations/logs:
+    never-submit, submit-at-once (length <= 2), or deterministic (entropy < 0.1).
+    """
+    never_submit = (len(submit_rates) >= k and len(truncation) >= k
+                    and all(s == 0 for s in submit_rates[-k:]) and all(t >= 99.9 for t in truncation[-k:]))
+    submit_at_once = len(lengths) >= k and all(x <= 2 for x in lengths[-k:])
+    deterministic = len(entropies) >= k and all(x < 0.1 for x in entropies[-k:])
+    return never_submit or submit_at_once or deterministic
 
 
 def read_run(stage_dir: Path, row: dict) -> RunResult | None:
@@ -264,13 +273,15 @@ def read_run(stage_dir: Path, row: dict) -> RunResult | None:
     text = ANSI.sub("", log.read_text())
     trunc = [float(x) for x in TRUNC.findall(text)]
     success = [float(x) for x in SUCCESS.findall(text)]
+    lengths = [float(x) for x in LENGTH.findall(text)]
+    entropies = [float(x) for x in ENTROPY.findall(text)]
     wall = stage_dir / f"{row['name']}.wall"
     last = evals[-1]["per_task"]
     return RunResult(
         config_id=row["config_id"], seed=int(row["seed"]),
         exact=float(np.mean(last["exact"])), cell=float(np.mean(last["cell_accuracy"])),
         train_success=success[-1] if success else float("nan"),
-        collapsed=is_collapsed([r["submit_rate"] for r in evals], trunc),
+        collapsed=is_collapsed([r["submit_rate"] for r in evals], trunc, lengths=lengths, entropies=entropies),
         wall_s=float(wall.read_text()) if wall.exists() else None,
     )
 

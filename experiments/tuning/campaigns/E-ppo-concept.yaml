@@ -1,0 +1,28 @@
+# Track E, PPO (shared torso, LayerNorm), ConceptARC 30x30. strategy-v4 §11c and §18b #3.
+# Full §11c protocol at B = 100M (§12d showed dev exact flat from 16M to 100M), with the
+# 2-config stage-2 audit required on the first ConceptARC cell.
+campaign_id: E-ppo-concept
+track: E
+question: Q2
+space: ppo_shared
+config_name: default_ppo_jaxarc
+budget: 100000000          # B = 100M (§12d, §18b #3); stage 1 stops at 50M
+num_evaluation: 20         # evals over B (one per 5M); stage 1 gets 10 evals
+sample_seed: 20261129
+stage1: {configs: 32, seeds: {first: 1, count: 3}, fraction: 0.5}
+stage2: {top_k: 4, seeds: {first: 101, count: 5}, audit: {configs: 2, seeds: 3}}
+final: {seeds: {first: 1001, count: 20}}
+dev_scenario: Concept-split_dev
+test_scenario: Concept-split_test
+fixed:
+  - system=ppo/ff_ppo_shared
+  - network=arc_spatial_shared
+  - reward=pbrs
+  - dataset=concept_arc
+  - env.scenario.name=Concept-split_train
+  - env.scenario.task_name=concept_split_train
+  - "+env.eval_reset_fn={_target_:jaxarc.evaluation.make_eval_reset_fn}"
+  - env.observation_wrappers.answer_grid=true
+  - arch.total_num_envs=512
+  - arch.num_eval_episodes=3072
+  - arch.absolute_metric=false
