@@ -39,6 +39,8 @@ DATASETS = {
     # name: (hydra dataset, scenario, canvas)
     "mini": ("mini_arc", "Mini-all", 5),
     "concept": ("concept_arc", "Concept-all", 30),
+    "agi1": ("arc_agi_1", "AGI1-all", 30),
+    "agi2": ("arc_agi_2", "AGI2-all", 30),
 }
 
 
@@ -195,13 +197,19 @@ def data_root(dataset: str) -> Path:
     """The dataset's task JSON folder inside this repo's ``data/`` (present on every host)."""
     if dataset == "mini":
         return ROOT / "data" / "MiniARC" / "data" / "MiniARC"
-    return ROOT / "data" / "ConceptARC" / "corpus"
+    if dataset == "concept":
+        return ROOT / "data" / "ConceptARC" / "corpus"
+    if dataset == "agi1":
+        return ROOT / "data" / "ARC-AGI-1" / "data" / "training"
+    if dataset == "agi2":
+        return ROOT / "data" / "ARC-AGI-2" / "data" / "training"
+    raise ValueError(f"Unknown dataset {dataset!r}; use one of {sorted(DATASETS)}")
 
 
 def _pairs(dataset: str) -> list[tuple[np.ndarray, np.ndarray]]:
     """The demo pairs of every task in the dataset."""
     root = data_root(dataset)
-    files = sorted(root.glob("*.json" if dataset == "mini" else "*/*.json"))
+    files = sorted(root.glob("*/*.json" if dataset == "concept" else "*.json"))
     pairs = []
     for f in files:
         for pair in json.loads(f.read_text())["train"]:

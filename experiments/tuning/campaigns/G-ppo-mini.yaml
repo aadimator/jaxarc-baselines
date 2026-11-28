@@ -9,7 +9,7 @@ space: ppo_shared
 config_name: default_ppo_jaxarc
 budget: 800000000          # B, matched to E-ppo-mini
 num_evaluation: 40         # evals over B (one per 20M); stage 1 gets the first half of them
-sample_seed: 20261128
+sample_seed: 20261114      # same 32 configs as E-ppo-mini (including c02)
 stage1: {configs: 32, seeds: {first: 1, count: 3}, fraction: 0.5}
 stage2: {top_k: 4, seeds: {first: 101, count: 5}, audit: {configs: 2, seeds: 3}}
 final: {seeds: {first: 1001, count: 20}}
