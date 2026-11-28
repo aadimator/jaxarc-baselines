@@ -245,7 +245,7 @@ def test_audit_configs_are_drawn_from_below_the_cut_and_checked():
     assert frozen["audit"]["extend_stage2"] is True
 
 
-def write_run(stage_dir, name, exact, submit, trunc, success, n_evals=3):
+def write_run(stage_dir, name, exact, submit, trunc, success, n_evals=3, lengths=None, entropies=None):
     held = stage_dir / name / "held_out" / "ff_ppo_shared"
     held.mkdir(parents=True)
     lines = []
@@ -253,9 +253,15 @@ def write_run(stage_dir, name, exact, submit, trunc, success, n_evals=3):
         lines.append(json.dumps({"event": "evaluator", "t": (i + 1) * 1000, "submit_rate": submit[i],
                                  "per_task": {"exact": [exact[i], 0.0], "cell_accuracy": [0.5, 0.25]}}))
     (held / "x_seed1.jsonl").write_text("\n".join(lines) + "\n")
-    log = "".join(f"\x1b[32mACTOR - Steps per second: 1 | Success rate: {s} | Truncation rate: {t}\x1b[0m\n"
-                  for s, t in zip(success, trunc))
-    (stage_dir / f"{name}.log").write_text(log)
+    actor_lines = []
+    for idx, (s, t) in enumerate(zip(success, trunc)):
+        length_part = f" | Episode length mean: {lengths[idx]}" if lengths is not None else ""
+        actor_lines.append(
+            f"\x1b[32mACTOR - Steps per second: 1 | Success rate: {s} | Truncation rate: {t}{length_part}\x1b[0m\n"
+        )
+        if entropies is not None and idx < len(entropies):
+            actor_lines.append(f"TRAINER - Actor loss: 0.0 | Entropy: {entropies[idx]} | Value loss: 0.01\n")
+    (stage_dir / f"{name}.log").write_text("".join(actor_lines))
     (stage_dir / f"{name}.wall").write_text("123\n")
 
 
@@ -280,6 +286,24 @@ def test_collapsed_runs_are_flagged(tmp_path):
     assert tuning.read_run(tmp_path, row("c00__s1")).collapsed is True
     assert tuning.is_collapsed([0.1, 0, 0], [100, 100, 100]) is False
     assert tuning.is_collapsed([0, 0, 0], [99.0, 100, 100]) is False
+
+
+def test_submit_at_once_and_deterministic_runs_are_flagged_while_pqn_logs_pass(tmp_path):
+    # Submit-at-once (§12b mode b): episode length <= 2 at each of the last 3 logs.
+    write_run(tmp_path, "c00__s1", exact=[0.01, 0.01, 0.01], submit=[1.0, 1.0, 1.0],
+              trunc=[0.0, 0.0, 0.0], success=[2.4, 2.4, 2.4], lengths=[1.0, 2.0, 1.5], entropies=[5.0, 4.0, 3.0])
+    # Deterministic (§12b mode c): policy entropy < 0.1 at each of the last 3 logs.
+    write_run(tmp_path, "c01__s1", exact=[0.0, 0.0, 0.0], submit=[0.2, 0.2, 0.2],
+              trunc=[50.0, 50.0, 50.0], success=[0.5, 0.5, 0.5], lengths=[40.0, 40.0, 40.0], entropies=[0.05, 0.0, 0.09])
+    # PQN logs have episode lengths and Q loss, with no policy entropy line.
+    write_run(tmp_path, "c02__s1", exact=[0.4, 0.5, 0.5], submit=[0.6, 0.6, 0.6],
+              trunc=[40.0, 40.0, 40.0], success=[30.0, 35.0, 40.0], lengths=[25.0, 22.0, 20.0])
+
+    assert tuning.read_run(tmp_path, row("c00__s1")).collapsed is True
+    assert tuning.read_run(tmp_path, row("c01__s1")).collapsed is True
+    assert tuning.read_run(tmp_path, row("c02__s1")).collapsed is False
+    assert tuning.is_collapsed([1.0, 1.0, 1.0], [0, 0, 0], lengths=[3.0, 1.0, 1.0]) is False
+    assert tuning.is_collapsed([0.2, 0.2, 0.2], [50, 50, 50], entropies=[0.2, 0.05, 0.01]) is False
 
 
 def test_unfinished_runs_are_skipped(tmp_path):
@@ -336,6 +360,60 @@ def test_pqn_campaign_overrides_compose_with_hydra(stage):
     assert cfg.system.exploration_fraction == pytest.approx(min(1.0, 2 * frac) if stage == "s1" else frac)
     assert cfg.arch.total_num_envs == 2048
     assert cfg.run_meta.campaign_id == "E-pqn-mini"
+
+
+# --- the MiniARC Track G and ConceptARC Track E campaigns -----------------------
+
+
+@pytest.mark.parametrize("stage", ["s1", "s2", "final"])
+def test_mini_g_campaign_matches_mini_e_with_answer_hidden_and_audit(stage):
+    from hydra import compose, initialize_config_dir
+
+    campaign = tuning.load_campaign(CAMPAIGNS / "G-ppo-mini.yaml")
+    space = ppo_space()
+    assert campaign["track"] == "G" and campaign["question"] == "Q3"
+    assert campaign["budget"] == mini_campaign()["budget"]
+    assert campaign["stage2"]["audit"] == {"configs": 2, "seeds": 3}
+    config = tuning.sample_configs(space, 1, 0)[0]
+    row = tuning.stage_matrix(campaign, space, [config], stage)[0]
+    with initialize_config_dir(str(ROOT / "experiments" / "configs"), version_base="1.2"):
+        cfg = compose(campaign["config_name"], overrides=row["overrides"])
+
+    assert cfg.system.system_name == "ff_ppo_shared"
+    assert cfg.network.torso.norm == "layer"
+    assert cfg.env.observation_wrappers.answer_grid is False
+    assert cfg.env.observation_wrappers.contextual is True
+    assert cfg.arch.total_num_envs == 2048
+    assert cfg.arch.num_eval_episodes == 960
+    assert cfg.run_meta.campaign_id == "G-ppo-mini"
+
+
+@pytest.mark.parametrize("stage", ["s1", "s2", "final"])
+def test_concept_e_campaign_composes_with_30x30_settings_and_audit(stage):
+    from hydra import compose, initialize_config_dir
+
+    campaign = tuning.load_campaign(CAMPAIGNS / "E-ppo-concept.yaml")
+    space = ppo_space()
+    assert campaign["track"] == "E" and campaign["question"] == "Q2"
+    assert campaign["budget"] == 100_000_000
+    assert campaign["stage1"] == {"configs": 32, "seeds": {"first": 1, "count": 3}, "fraction": 0.5}
+    assert campaign["stage2"] == {"top_k": 4, "seeds": {"first": 101, "count": 5}, "audit": {"configs": 2, "seeds": 3}}
+    assert len(tuning.stage_seeds(campaign, "final")) == 20
+    config = tuning.sample_configs(space, 1, 0)[0]
+    row = tuning.stage_matrix(campaign, space, [config], stage)[0]
+    with initialize_config_dir(str(ROOT / "experiments" / "configs"), version_base="1.2"):
+        cfg = compose(campaign["config_name"], overrides=row["overrides"])
+
+    assert cfg.system.system_name == "ff_ppo_shared"
+    assert cfg.network.torso.norm == "layer"
+    assert cfg.dataset.dataset_name == "ConceptARC"
+    assert cfg.dataset.max_grid_height == 30 and cfg.dataset.max_grid_width == 30
+    assert cfg.env.observation_wrappers.answer_grid is True
+    assert cfg.arch.total_num_envs == 512
+    assert cfg.arch.num_eval_episodes == 3072
+    assert cfg.env.eval_scenario == ("Concept-split_test" if stage == "final" else "Concept-split_dev")
+    assert cfg.system.lr_schedule_timesteps == (100_000_000 if stage == "s1" else None)
+    assert cfg.run_meta.campaign_id == "E-ppo-concept"
 
 
 # --- submitting on each cluster ---------------------------------------------------
