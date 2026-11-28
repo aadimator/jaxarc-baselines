@@ -373,6 +373,7 @@ def test_mini_g_campaign_matches_mini_e_with_answer_hidden_and_audit(stage):
     space = ppo_space()
     assert campaign["track"] == "G" and campaign["question"] == "Q3"
     assert campaign["budget"] == mini_campaign()["budget"]
+    assert campaign["sample_seed"] == mini_campaign()["sample_seed"]
     assert campaign["stage2"]["audit"] == {"configs": 2, "seeds": 3}
     config = tuning.sample_configs(space, 1, 0)[0]
     row = tuning.stage_matrix(campaign, space, [config], stage)[0]

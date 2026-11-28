@@ -71,6 +71,22 @@ def test_arcle_pairs_come_from_the_repo_data_folder():
     assert throughput.data_root("concept") == throughput.ROOT / "data" / "ConceptARC" / "corpus"
 
 
+@pytest.mark.parametrize(("dataset", "folder", "expected_tasks"), [
+    ("agi1", "ARC-AGI-1", 400),
+    ("agi2", "ARC-AGI-2", 1000),
+])
+def test_agi_datasets_build_30x30_jaxarc_envs_and_arcle_pairs(dataset, folder, expected_tasks):
+    root = throughput.data_root(dataset)
+    assert root == throughput.ROOT / "data" / folder / "data" / "training"
+    if not root.exists():
+        pytest.skip(f"No {folder} data folder")
+    assert len(list(root.glob("*.json"))) == expected_tasks
+    assert throughput._pairs(dataset)
+    env, num_actions = throughput.jaxarc_env(dataset, "point", "training", num_envs=2)
+    assert num_actions == 9901
+    assert env is not None
+
+
 def test_arcle_loader_refuses_an_empty_pair_list():
     with pytest.raises(ValueError, match="no pairs"):
         throughput._Loader([])
