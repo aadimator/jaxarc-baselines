@@ -28,7 +28,15 @@ from jaxarc.wrappers.eval_metrics import score_grid
 from omegaconf import OmegaConf
 
 from jaxarc_baselines import ablation
-from jaxarc_baselines.spatial_network import NUM_COLOURS, SpatialTorso
+from jaxarc_baselines.spatial_network import (
+    DTYPES,
+    NORMS,
+    NUM_COLOURS,
+    PADDING_CATEGORY,
+    SpatialTorso,
+    colour_categories,
+    global_pool,
+)
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -46,6 +54,18 @@ def default_spatial_torso() -> SpatialTorso:
     )
 
 
+def _grid_heads(features: jax.Array) -> tuple[jax.Array, jax.Array]:
+    """Predict per-cell colour logits and binary mask logits in float32."""
+    features = features.astype(jnp.float32)
+    colour_logits = nn.Conv(
+        NUM_COLOURS, (1, 1), dtype=jnp.float32, name="colour_logits"
+    )(features)
+    mask_logits = nn.Conv(
+        1, (1, 1), dtype=jnp.float32, name="mask_logits"
+    )(features).squeeze(-1)
+    return colour_logits, mask_logits
+
+
 class SpatialGridPredictor(nn.Module):
     """Predicts per-cell ARC colours (0-9) and active-grid mask in float32."""
 
@@ -53,14 +73,108 @@ class SpatialGridPredictor(nn.Module):
 
     @nn.compact
     def __call__(self, observation: jax.Array) -> tuple[jax.Array, jax.Array]:
-        features = self.torso(observation).astype(jnp.float32)
-        colour_logits = nn.Conv(
-            NUM_COLOURS, (1, 1), dtype=jnp.float32, name="colour_logits"
-        )(features)
-        mask_logits = nn.Conv(
-            1, (1, 1), dtype=jnp.float32, name="mask_logits"
-        )(features).squeeze(-1)
-        return colour_logits, mask_logits
+        return _grid_heads(self.torso(observation))
+
+
+class SharedColourEmbedding(nn.Module):
+    """One shared (11, embed_dim) colour table applied to any grid via one-hot matmul."""
+
+    embed_dim: int
+    dtype: jnp.dtype = jnp.float32
+
+    @nn.compact
+    def __call__(self, grid: jax.Array) -> jax.Array:
+        categories = PADDING_CATEGORY + 1
+        table = self.param(
+            "embedding",
+            nn.initializers.variance_scaling(1.0, "fan_in", "normal", out_axis=0),
+            (categories, self.embed_dim),
+        ).astype(self.dtype)
+        one_hot = jax.nn.one_hot(colour_categories(grid), categories, dtype=self.dtype)
+        return jnp.einsum("...k,ke->...e", one_hot, table)
+
+
+class _SpatialBlockStack(nn.Module):
+    """Residual 3x3 conv stack with pre-norm and global pool-and-broadcast."""
+
+    channels: int
+    num_blocks: int
+    dtype: jnp.dtype
+    norm: str
+
+    @nn.compact
+    def __call__(
+        self, x: jax.Array, extra_context: jax.Array | None = None
+    ) -> jax.Array:
+        norm = (
+            (lambda: nn.LayerNorm(dtype=self.dtype))
+            if self.norm == "layer"
+            else (lambda: lambda v: v)
+        )
+        conv = lambda: nn.Conv(self.channels, (3, 3), dtype=self.dtype)
+        h = conv()(x)
+        if extra_context is not None:
+            h = h + extra_context
+        for _ in range(self.num_blocks):
+            y = conv()(nn.relu(norm()(h)))
+            h = h + conv()(nn.relu(y))
+            ctx = nn.Dense(self.channels, dtype=self.dtype)(global_pool(h))
+            h = h + ctx[..., None, None, :]
+        return nn.relu(norm()(h))
+
+
+class PairEncoderGridPredictor(nn.Module):
+    """Permutation-invariant pair encoder: shared per-pair conv + masked mean-pool."""
+
+    channels: int = 64
+    num_pair_blocks: int = 2
+    num_query_blocks: int = 2
+    embed_dim: int = 8
+    dtype: str = "bfloat16"
+    norm: str = "layer"
+
+    @nn.compact
+    def __call__(self, observation: jax.Array) -> tuple[jax.Array, jax.Array]:
+        if self.dtype not in DTYPES:
+            raise ValueError(
+                f"Unknown dtype {self.dtype!r}; use one of {sorted(DTYPES)}"
+            )
+        if self.norm not in NORMS:
+            raise ValueError(f"Unknown norm {self.norm!r}; use one of {list(NORMS)}")
+        n_channels = observation.shape[-1]
+        if n_channels < 4 or (n_channels - 2) % 2 != 0:
+            raise ValueError(
+                f"Expected observation with >=4 and even context channels, got {n_channels}"
+            )
+        dtype = DTYPES[self.dtype]
+        num_slots = (n_channels - 2) // 2
+
+        query = observation[..., 1]
+        demos = observation[..., 2:].reshape(observation.shape[:-1] + (num_slots, 2))
+        demos = jnp.moveaxis(demos, -2, -4)
+
+        embed = SharedColourEmbedding(
+            self.embed_dim, dtype=dtype, name="shared_colour_embedding"
+        )
+        query_emb = embed(query)
+        pair_in = jnp.concatenate([embed(demos[..., 0]), embed(demos[..., 1])], axis=-1)
+        pair_feat = _SpatialBlockStack(
+            self.channels, self.num_pair_blocks, dtype, self.norm, name="pair_encoder"
+        )(pair_in)
+
+        pair_valid = jnp.any(demos[..., 0] >= 0, axis=(-2, -1))
+        w = pair_valid.astype(dtype)[..., None, None, None]
+        denom = jnp.maximum(jnp.sum(w, axis=-4), jnp.asarray(1.0, dtype=dtype))
+        rule_map = jnp.sum(pair_feat * w, axis=-4) / denom
+        rule_vec = nn.Dense(self.channels, dtype=dtype, name="rule_proj")(
+            global_pool(rule_map)
+        )
+
+        query_in = jnp.concatenate([query_emb, rule_map], axis=-1)
+        features = _SpatialBlockStack(
+            self.channels, self.num_query_blocks, dtype, self.norm, name="query_decoder"
+        )(query_in, extra_context=rule_vec[..., None, None, :])
+        return _grid_heads(features)
 
 
 @dataclass(frozen=True)
