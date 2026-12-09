@@ -10,6 +10,7 @@ from jaxarc.wrappers.eval_metrics import score_grid
 
 from jaxarc_baselines.spatial_network import SpatialTorso
 from jaxarc_baselines.supervised import (
+    PairEncoderGridPredictor,
     SpatialGridPredictor,
     SplitData,
     TrainConfig,
@@ -260,3 +261,45 @@ def test_select_config_and_evaluate_seeds_end_to_end():
     assert report["dev"]["exact_ci"] == pytest.approx([1.0, 1.0])
     assert len(report["dev"]["per_seed_exact"]) == 2
     assert report["dev"]["scores_shape"] == [2, 4]
+
+
+def test_pair_encoder_is_permutation_and_empty_slot_invariant():
+    obs = np.full((2, 5, 5, 12), -1.0, dtype=np.float32)
+    rng = np.random.default_rng(123)
+    obs[:, :, :, 0] = rng.integers(0, 10, size=(2, 5, 5))
+    obs[:, :, :, 1] = obs[:, :, :, 0]
+    # Populate 3 valid demo slots (0, 1, 2) and keep slots 3, 4 as -1 padding.
+    obs[:, :, :, 2:8] = rng.integers(0, 10, size=(2, 5, 5, 6))
+
+    perm_order = [2, 4, 0, 3, 1]
+    perm_obs = obs.copy()
+    for dst_slot, src_slot in enumerate(perm_order):
+        perm_obs[:, :, :, 2 + 2 * dst_slot : 4 + 2 * dst_slot] = obs[
+            :, :, :, 2 + 2 * src_slot : 4 + 2 * src_slot
+        ]
+
+    model_f32 = PairEncoderGridPredictor(dtype="float32")
+    params_f32 = model_f32.init(jax.random.PRNGKey(0), jnp.asarray(obs))
+    cl_a, ml_a = model_f32.apply(params_f32, jnp.asarray(obs))
+    cl_b, ml_b = model_f32.apply(params_f32, jnp.asarray(perm_obs))
+    np.testing.assert_allclose(np.asarray(cl_a), np.asarray(cl_b), atol=1e-5)
+    np.testing.assert_allclose(np.asarray(ml_a), np.asarray(ml_b), atol=1e-5)
+
+    # Default bfloat16 model handles both normal and all-empty context slots cleanly.
+    model_bf16 = PairEncoderGridPredictor()
+    params_bf16 = model_bf16.init(jax.random.PRNGKey(1), jnp.asarray(obs))
+    empty_obs = obs.copy()
+    empty_obs[:, :, :, 2:] = -1.0
+    cl_e, ml_e = model_bf16.apply(params_bf16, jnp.asarray(empty_obs))
+    assert cl_e.shape == (2, 5, 5, 10) and cl_e.dtype == jnp.float32
+    assert ml_e.shape == (2, 5, 5) and ml_e.dtype == jnp.float32
+    assert bool(jnp.isfinite(cl_e).all() and jnp.isfinite(ml_e).all())
+
+
+def test_pair_encoder_learns_synthetic_task_to_exact_match():
+    split = _synthetic_split(seed=7)
+    model = PairEncoderGridPredictor()
+    cfg = TrainConfig(lr=3e-3, weight_decay=0.0, batch_size=4, epochs=80, eval_every=40)
+
+    _, history = train_seed(model, split, cfg, seed=11, eval_splits={"train": split})
+    assert history[-1]["evals"]["train"].exact == pytest.approx(1.0)
