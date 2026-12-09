@@ -14,7 +14,12 @@ from omegaconf import OmegaConf
 from jaxarc import JaxArcConfig
 from jaxarc.registration import available_task_ids
 from jaxarc.registration.subset_loader import load_all_subsets_for_dataset
-from jaxarc_baselines.shared_ppo import learner_setup, schedule_updates, shared_ppo_loss
+from jaxarc_baselines.shared_ppo import (
+    learner_setup,
+    make_network_apply,
+    schedule_updates,
+    shared_ppo_loss,
+)
 from jaxarc_baselines.spatial_network import (
     SpatialPolicyHead,
     SpatialTorso,
@@ -274,3 +279,116 @@ def test_named_action_metrics_leave_the_loss_unchanged():
     )
 
     assert float(plain) == float(named)
+
+
+def test_make_network_apply_masks_out_of_grid_fills_from_channel_zero():
+    from stoix.networks.base import FeedForwardActorCritic
+    from jaxarc_baselines.spatial_network import action_ranges
+
+    unmasked_net = FeedForwardActorCritic(
+        torso=SpatialTorso(channels=8, num_blocks=1),
+        action_head=SpatialPolicyHead(
+            action_dim=9901, allowed_operations=RAW_OPS, mask_out_of_grid_fills=False
+        ),
+        critic_head=SpatialValueHead(),
+    )
+    assert make_network_apply(unmasked_net) == unmasked_net.apply
+
+    masked_net = FeedForwardActorCritic(
+        torso=SpatialTorso(channels=8, num_blocks=1),
+        action_head=SpatialPolicyHead(
+            action_dim=9901, allowed_operations=RAW_OPS, mask_out_of_grid_fills=True
+        ),
+        critic_head=SpatialValueHead(),
+    )
+    obs = jnp.full((2, 30, 30, 12), -1.0, dtype=jnp.float32).at[:, :5, :5, 0].set(3.0)
+    params = masked_net.init(
+        jax.random.PRNGKey(0), obs, actor_head_kwargs={"active_grid": obs[..., 0] >= 0}
+    )
+    apply_fn = make_network_apply(masked_net)
+    policy, value = apply_fn(params, obs)
+    assert value.shape == (2,)
+    probs = jax.nn.softmax(policy.logits, axis=-1)
+    ranges = action_ranges(RAW_OPS, 9901)
+    flat_active = (obs[..., 0] >= 0).reshape(2, 900)
+    for colour in range(10):
+        start, stop = ranges[f"fill_{colour}"]
+        assert float(jnp.max(probs[:, start:stop][~flat_active])) == 0.0
+        assert float(jnp.min(probs[:, start:stop][flat_active])) > 0.0
+    r_start, r_stop = ranges["resize"]
+    s_start, s_stop = ranges["submit"]
+    assert float(jnp.min(probs[:, r_start:r_stop])) > 0.0
+    assert float(jnp.min(probs[:, s_start:s_stop])) > 0.0
+
+    # Loss and gradient with masked apply_fn stay finite.
+    from stoix.systems.ppo.ppo_types import PPOTransition
+
+    action = policy.sample(seed=jax.random.PRNGKey(1))
+    zeros = jnp.zeros((2,))
+    transition = PPOTransition(
+        done=zeros,
+        truncated=zeros,
+        action=action,
+        value=value,
+        reward=zeros,
+        bootstrap_value=zeros,
+        log_prob=policy.log_prob(action),
+        obs=obs,
+        info={},
+    )
+    system = compose_config().system
+    (_, _), grads = jax.value_and_grad(shared_ppo_loss, has_aux=True)(
+        params, apply_fn, transition, jnp.array([1.0, -1.0]), jnp.zeros((2,)), system
+    )
+    assert all(bool(jnp.isfinite(leaf).all()) for leaf in jax.tree.leaves(grads))
+
+
+def test_learner_runs_updates_with_mask_out_of_grid_fills_enabled():
+    from stoix.utils import make_env as environments
+    from stoix.utils.total_timestep_checker import check_total_timesteps
+
+    if not available_task_ids("Mini", config=JaxArcConfig()):
+        pytest.skip("No Mini tasks available")
+    load_all_subsets_for_dataset("Mini")
+
+    norm_cfg = compose_config(
+        "env.scenario.name=Mini-all",
+        "system.normalize_observations=true",
+        "network.actor_network.action_head.mask_out_of_grid_fills=true",
+    )
+    norm_cfg.num_devices = len(jax.devices())
+    norm_cfg = check_total_timesteps(norm_cfg)
+    env, _ = environments.make(config=norm_cfg)
+    with pytest.raises(ValueError, match="normalize_observations"):
+        learner_setup(env, jax.random.split(jax.random.PRNGKey(0), 2), norm_cfg)
+
+    config = compose_config(
+        "env.scenario.name=Mini-all",
+        "dataset.max_grid_height=30",
+        "dataset.max_grid_width=30",
+        "arch.total_num_envs=4",
+        "arch.total_timesteps=64",
+        "arch.num_evaluation=1",
+        "system.rollout_length=4",
+        "system.epochs=2",
+        "system.num_minibatches=2",
+        "network.torso.channels=8",
+        "network.torso.num_blocks=1",
+        "network.actor_network.action_head.mask_out_of_grid_fills=true",
+    )
+    config.num_devices = len(jax.devices())
+    config = check_total_timesteps(config)
+    env, _ = environments.make(config=config)
+
+    learn, _, state = learner_setup(
+        env, jax.random.split(jax.random.PRNGKey(0), 2), config
+    )
+    output = learn(state)
+    jax.block_until_ready(output)
+
+    before, after = jax.tree.leaves(state.params), jax.tree.leaves(
+        output.learner_state.params
+    )
+    assert any(not jnp.allclose(a, b) for a, b in zip(before, after))
+    for name in ("actor_loss", "value_loss", "entropy", "total_loss"):
+        assert jnp.isfinite(output.train_metrics[name]).all(), name

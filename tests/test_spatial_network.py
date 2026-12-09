@@ -713,3 +713,98 @@ def test_collapse_options_have_their_defaults_in_the_configs(name, norm):
             config.actor_network.action_head, action_dim=action_count("raw", 5)
         )
         assert head.submit_bias_reference_actions is None
+
+
+# --- Out-of-grid Fill action masking (strategy-v4 §12b fallback) --------------
+
+
+def test_mask_out_of_grid_fills_off_by_default_and_leaves_logits_unchanged():
+    config = network_config("arc_spatial_shared")
+    assert config.actor_network.action_head.mask_out_of_grid_fills is False
+
+    action_dim = action_count("raw", 30)
+    plain = SpatialPolicyHead(action_dim=action_dim, allowed_operations=PROFILES["raw"])
+    explicit_off = SpatialPolicyHead(
+        action_dim=action_dim,
+        allowed_operations=PROFILES["raw"],
+        mask_out_of_grid_fills=False,
+    )
+    features = jax.random.normal(jax.random.PRNGKey(0), (2, 30, 30, 8))
+    active = jnp.zeros((2, 30, 30), dtype=bool).at[:, :5, :5].set(True)
+    params = plain.init(jax.random.PRNGKey(1), features)
+
+    assert plain.mask_out_of_grid_fills is False
+    assert jax.tree.map(jnp.shape, params) == jax.tree.map(
+        jnp.shape, explicit_off.init(jax.random.PRNGKey(1), features)
+    )
+    np.testing.assert_array_equal(
+        plain.apply(params, features).logits,
+        explicit_off.apply(params, features, active_grid=active).logits,
+    )
+
+
+def test_mask_out_of_grid_fills_masks_only_out_of_grid_fill_actions():
+    from jaxarc_baselines.spatial_network import action_ranges
+
+    action_dim = action_count("raw", 30)
+    unmasked = SpatialPolicyHead(action_dim=action_dim, allowed_operations=PROFILES["raw"])
+    masked = SpatialPolicyHead(
+        action_dim=action_dim,
+        allowed_operations=PROFILES["raw"],
+        mask_out_of_grid_fills=True,
+    )
+    features = jax.random.normal(jax.random.PRNGKey(0), (2, 30, 30, 8))
+    active = jnp.zeros((2, 30, 30), dtype=bool).at[:, :5, :5].set(True)
+    params = masked.init(jax.random.PRNGKey(1), features, active_grid=active)
+
+    base_logits = unmasked.apply(params, features).logits
+    policy = masked.apply(params, features, active_grid=active)
+    probs = jax.nn.softmax(policy.logits, axis=-1)
+    ranges = action_ranges(PROFILES["raw"], action_dim)
+    flat_active = active.reshape(2, 900)
+
+    # Fill 0-9: active 5x5 cells keep exact logits; padding cells have prob 0.
+    for colour in range(10):
+        start, stop = ranges[f"fill_{colour}"]
+        slot_logits = policy.logits[:, start:stop]
+        slot_base = base_logits[:, start:stop]
+        slot_probs = probs[:, start:stop]
+        np.testing.assert_array_equal(
+            np.asarray(slot_logits)[np.asarray(flat_active)],
+            np.asarray(slot_base)[np.asarray(flat_active)],
+        )
+        assert float(jnp.max(slot_probs[~flat_active])) == 0.0
+        assert float(jnp.min(slot_probs[flat_active])) > 0.0
+
+    # All 900 Resize actions and Submit stay unmasked with exact logits.
+    r_start, r_stop = ranges["resize"]
+    s_start, s_stop = ranges["submit"]
+    np.testing.assert_array_equal(policy.logits[:, r_start:r_stop], base_logits[:, r_start:r_stop])
+    np.testing.assert_array_equal(policy.logits[:, s_start:s_stop], base_logits[:, s_start:s_stop])
+    assert float(jnp.min(probs[:, r_start:r_stop])) > 0.0
+    assert float(jnp.min(probs[:, s_start:s_stop])) > 0.0
+
+    # Entropy reflects 10*25 + 900 + 1 = 1,151 unmasked actions (~ln 1151 = 7.048).
+    assert float(policy.entropy().mean()) == pytest.approx(np.log(1151), abs=0.1)
+
+    # Sampling never selects a masked out-of-grid fill action.
+    samples = jax.vmap(lambda k: policy.sample(seed=k))(jax.random.split(jax.random.PRNGKey(2), 256))
+    assert float(probs[jnp.arange(2)[None, :], samples].min()) > 0.0
+
+    # Gradients through entropy and log_prob stay finite.
+    def loss_fn(p):
+        d = masked.apply(p, features, active_grid=active)
+        return -d.log_prob(jnp.array([s_start, r_start])).mean() - 0.01 * d.entropy().mean()
+
+    grads = jax.grad(loss_fn)(params)
+    assert all(bool(jnp.isfinite(leaf).all()) for leaf in jax.tree.leaves(grads))
+
+
+def test_mask_out_of_grid_fills_without_active_grid_raises():
+    head = SpatialPolicyHead(
+        action_dim=action_count("raw", 5),
+        allowed_operations=PROFILES["raw"],
+        mask_out_of_grid_fills=True,
+    )
+    with pytest.raises(ValueError, match="active_grid"):
+        head.init(jax.random.PRNGKey(0), jnp.zeros((1, 5, 5, 8)))
