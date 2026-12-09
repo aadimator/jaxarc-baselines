@@ -21,6 +21,7 @@ actor_network:
     hidden_size: 64
     submit_bias: 1.0 # Submit logit's starting bias; with bias_init -0.5 it keeps Submit from dying out early under pbrs
     submit_bias_reference_actions: null # scale submit_bias to keep its initial odds at this action count; null = unscaled
+    mask_out_of_grid_fills: false # mask Fill 0-9 outside active working_grid; leaves active Fill, Resize, Submit unmasked
 
 critic_network:
   critic_head:

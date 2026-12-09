@@ -55,6 +55,19 @@ from jaxarc_baselines.spatial_network import SpatialPolicyHead, action_ranges
 LOGGED_OPERATIONS = ("submit", "copy_input", "resize")
 
 
+def make_network_apply(network: FeedForwardActorCritic) -> Any:
+    """Wrap ``network.apply`` to pass ``observation[..., 0] >= 0`` when fill masking is on."""
+    if not getattr(network.action_head, "mask_out_of_grid_fills", False):
+        return network.apply
+
+    def apply_fn(params: FrozenDict, obs: chex.Array) -> Tuple:
+        return network.apply(
+            params, obs, actor_head_kwargs={"active_grid": obs[..., 0] >= 0}
+        )
+
+    return apply_fn
+
+
 def shared_ppo_loss(
     params: FrozenDict,
     apply_fn: Any,
@@ -460,6 +473,12 @@ def learner_setup(
     network = FeedForwardActorCritic(
         torso=torso, action_head=action_head, critic_head=critic_head
     )
+    mask_fills = bool(getattr(action_head, "mask_out_of_grid_fills", False))
+    if mask_fills and config.system.normalize_observations:
+        raise ValueError(
+            "mask_out_of_grid_fills requires normalize_observations=False "
+            "(reads raw observation[..., 0] >= 0)"
+        )
 
     lr = make_lr(config)
     optim = optax.chain(
@@ -472,7 +491,12 @@ def learner_setup(
     init_x = jax.tree_util.tree_map(lambda x: x[None, ...], init_x)
 
     # Initialise params and optimiser state.
-    params = network.init(net_key, init_x)
+    if mask_fills:
+        params = network.init(
+            net_key, init_x, actor_head_kwargs={"active_grid": init_x[..., 0] >= 0}
+        )
+    else:
+        params = network.init(net_key, init_x)
     opt_state = optim.init(params)
 
     # Log the policy mass on Submit, Copy input and Resize, where the head has them.
@@ -482,7 +506,9 @@ def learner_setup(
         named_actions = {op: ranges[op] for op in LOGGED_OPERATIONS if op in ranges}
 
     # Get batched iterated update and replicate it to pmap it over cores.
-    learn = get_learner_fn(env, network.apply, optim.update, config, named_actions)
+    learn = get_learner_fn(
+        env, make_network_apply(network), optim.update, config, named_actions
+    )
     learn = jax.pmap(learn, axis_name="device")
 
     # Initialise environment states and timesteps: across devices and batches.
@@ -569,10 +595,11 @@ def run_experiment(_config: DictConfig) -> float:
     learn, network, learner_state = learner_setup(env, (key, net_key), config)
 
     # Setup evaluator. It acts with the policy head; the value head is unused.
+    eval_apply_fn = make_network_apply(network)
     evaluator, absolute_metric_evaluator, (trained_params, eval_keys) = evaluator_setup(
         eval_env=eval_env,
         key_e=key_e,
-        eval_act_fn=get_distribution_act_fn(config, lambda p, o: network.apply(p, o)[0]),
+        eval_act_fn=get_distribution_act_fn(config, lambda p, o: eval_apply_fn(p, o)[0]),
         params=learner_state.params,
         config=config,
     )

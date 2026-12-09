@@ -30,6 +30,8 @@ NUM_COLOURS = 10
 # Padding (-1 in observations) gets its own category after colours 0-9.
 PADDING_CATEGORY = NUM_COLOURS
 DTYPES = {"float32": jnp.float32, "bfloat16": jnp.bfloat16}
+FILL_OPERATIONS = frozenset(range(NUM_COLOURS))
+MASKED_LOGIT = -1e9
 
 
 def colour_categories(observation: jax.Array) -> jax.Array:
@@ -258,6 +260,38 @@ def _action_scores(
     )(features)
 
 
+def out_of_grid_fill_action_mask(
+    active_grid: jax.Array,
+    allowed_operations: Sequence[int] | None,
+    action_dim: int,
+) -> jax.Array:
+    """Boolean mask keeping active-grid Fill 0-9, all non-Fill cell ops, and global ops."""
+    dependent, independent = split_operations(allowed_operations)
+    height, width = active_grid.shape[-2:]
+    expected = len(dependent) * height * width + len(independent)
+    if expected != action_dim:
+        raise ValueError(
+            f"out_of_grid_fill_action_mask expected {expected} actions for "
+            f"{len(dependent)} selection-dependent and {len(independent)} other operations "
+            f"on a {height}x{width} grid, got {action_dim}"
+        )
+    active_bool = active_grid.astype(jnp.bool_)
+    all_true = jnp.ones_like(active_bool)
+    op_masks = [
+        active_bool if op in FILL_OPERATIONS else all_true for op in dependent
+    ]
+    if op_masks:
+        cell_mask = jnp.stack(op_masks, axis=-3).reshape(
+            active_bool.shape[:-2] + (len(dependent) * height * width,)
+        )
+    else:
+        cell_mask = jnp.empty(active_bool.shape[:-2] + (0,), dtype=jnp.bool_)
+    global_mask = jnp.ones(
+        active_bool.shape[:-2] + (len(independent),), dtype=jnp.bool_
+    )
+    return jnp.concatenate([cell_mask, global_mask], axis=-1)
+
+
 class SpatialPolicyHead(nn.Module):
     """One categorical over every flat point action; computed in float32.
 
@@ -266,6 +300,7 @@ class SpatialPolicyHead(nn.Module):
     about e-fold. ``submit_bias_reference_actions`` scales it with the action
     count: the initial Submit probability is then what ``submit_bias`` gives over
     that many actions (see `scaled_submit_bias`). None (the default) leaves it as is.
+    ``mask_out_of_grid_fills`` masks out-of-grid Fill 0-9 actions when True.
     """
 
     action_dim: int
@@ -274,13 +309,26 @@ class SpatialPolicyHead(nn.Module):
     kernel_init: Initializer = orthogonal(0.01)
     submit_bias: float = 0.0
     submit_bias_reference_actions: int | None = None
+    mask_out_of_grid_fills: bool = False
 
     @nn.compact
-    def __call__(self, features: jax.Array) -> Categorical:
+    def __call__(
+        self, features: jax.Array, active_grid: jax.Array | None = None
+    ) -> Categorical:
         bias = scaled_submit_bias(
             self.submit_bias, self.action_dim, self.submit_bias_reference_actions
         )
-        return Categorical(logits=_action_scores(self, features, self.kernel_init, bias))
+        logits = _action_scores(self, features, self.kernel_init, bias)
+        if self.mask_out_of_grid_fills:
+            if active_grid is None:
+                raise ValueError("mask_out_of_grid_fills=True requires active_grid")
+            valid = out_of_grid_fill_action_mask(
+                active_grid, self.allowed_operations, self.action_dim
+            )
+            logits = jnp.where(
+                valid, logits, jnp.asarray(MASKED_LOGIT, dtype=logits.dtype)
+            )
+        return Categorical(logits=logits)
 
 
 class SpatialQHead(nn.Module):
