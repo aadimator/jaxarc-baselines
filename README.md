@@ -1,164 +1,151 @@
 # JaxARC Baselines
 
-This repository contains baseline reinforcement-learning experiments for
-JaxARC environments. It provides experiment configs, ARC-specific network
-configs, launcher scripts, and plotting utilities for running common Stoix
-baselines on MiniARC, ConceptARC, and ARC-AGI task subsets.
-
-The current benchmark scripts cover:
-
-- PPO
-- DDQN
-- PQN
-- REINFORCE
-
-## Repository Layout
-
-```text
-run_experiment.py                         # single-run Hydra entry point
-experiments/configs/                      # baseline experiment configs
-configs/network/                          # ARC observation network configs
-configs/env/jaxarc/subsets/AGI1/          # ARC-AGI-1 task subset configs
-scripts/launch_baseline_benchmarks.py     # multi-algorithm launcher
-scripts/baseline_scheduler.py             # shared scheduling helpers
-scripts/plot_baseline_benchmarks.py       # plotting script for benchmark runs
-src/jaxarc_baselines/benchmark_log_parser.py
-stoix/                                   # Stoix submodule used by the baselines
-```
-
-The main baseline configs are:
-
-```text
-experiments/configs/baseline_ff_ppo_mini_all_512k.yaml
-experiments/configs/baseline_ff_ddqn_mini_all_512k.yaml
-experiments/configs/baseline_ff_pqn_mini_all_512k.yaml
-experiments/configs/baseline_ff_reinforce_mini_all_524k.yaml
-```
-
-Policy-gradient baselines use `configs/network/arc_shallow_cnn_hwc.yaml`.
-Value-based baselines use
-`configs/network/arc_shallow_cnn_hwc_q_value.yaml`.
+PPO and PQN agents for [JaxARC](https://github.com/aadimator/JaxARC), with the
+configs, task splits and hyperparameter search used in the paper, and the
+throughput benchmarks against ARCLE. Training runs on a fork of
+[Stoix](https://github.com/EdanToledo/Stoix), included as a submodule. The fork adds
+PPO with a network shared by the policy and the value function
+(`ff_ppo_shared_torso.py`, adapted from Stoix's `ff_ppo.py`), and its PQN bootstraps
+from the final observation when an episode is truncated.
 
 ## Setup
 
-Clone the repository with submodules:
-
 ```bash
-git clone --recurse-submodules <repo-url> jaxarc-baselines
+git clone --recurse-submodules https://github.com/aadimator/jaxarc-baselines.git
 cd jaxarc-baselines
-```
-
-If the repository was cloned without submodules, initialize them manually:
-
-```bash
-git submodule update --init --recursive
-```
-
-Install the environment with Pixi:
-
-```bash
 pixi install
+pixi run python -m jaxarc_baselines.splits
 ```
 
-`pixi.toml` installs JaxARC from PyPI and installs this repository plus the
-`stoix` submodule as editable local packages.
+The last command downloads MiniARC, ConceptARC and ARC-AGI-1 into `data/` and
+rebuilds the task splits in `configs/env/jaxarc/subsets/`. The splits are already
+in the repository, so it should leave them unchanged. `pixi run test` runs the tests.
 
-## Data
+## Training
 
-JaxARC dataset configs expect data under this repository's `data/` directory:
+`configs/experiment/` has the tuned settings of each benchmark: `ppo_miniarc`,
+`ppo_conceptarc`, `ppo_arc10`, `ppo_arc15`, `pqn_miniarc` and `pqn_arc10`.
+
+```bash
+pixi run python run_experiment.py experiment=ppo_miniarc arch.seed=1001 \
+  logger.base_exp_path=results/ppo_miniarc/seed1001
+```
+
+A run trains on the training tasks and evaluates on the test tasks. It uses every
+visible GPU; the paper's agents were each trained on one H100. Per-task scores go to
+`held_out/` in the run's folder, along with the success rate in training
+(`train_success`). The paper's final scores use seeds 1001-1020. On a SLURM cluster,
+`scripts/slurm_array.sh` runs one line of a file per array task:
+
+```bash
+for seed in $(seq 1001 1020); do
+  echo "experiment=ppo_miniarc arch.seed=$seed logger.base_exp_path=results/ppo_miniarc/seed$seed"
+done > runs.txt
+sbatch --array=1-20 scripts/slurm_array.sh runs.txt
+```
+
+This prints the mean exact match over the seeds and its 95% bootstrap interval:
+
+```bash
+pixi run python -m jaxarc_baselines.scores results/ppo_miniarc/*
+```
+
+Without `experiment=`, a run uses PPO with its default hyperparameters on MiniARC.
+The other runs in the paper change these settings:
+
+| Runs | Arguments |
+| --- | --- |
+| Target hidden | `experiment=ppo_miniarc` or `experiment=pqn_miniarc`, with `env.observation_wrappers.answer_grid=false` |
+| Target hidden, training tasks | as above, with `env.eval_scenario=Mini-split_train arch.num_eval_episodes=2848` |
+| Greedy evaluation | `experiment=ppo_miniarc arch.evaluation_greedy=true`, seeds 1001-1005 |
+| Default PPO | `system.lr=1e-3`, seeds 1001-1010 |
+| Default PQN | `system=q_learning/ff_pqn network=arc_spatial_pqn env.eval_scenario=Mini-split_val`, seeds 101-105 |
+| Canvas size | `experiment=ppo_miniarc dataset.max_grid_height=N dataset.max_grid_width=N arch.total_num_envs=512 arch.total_timesteps=4e8`, N = 5, 10, 15, 20, 30 |
+| Fills outside the grid masked | as above for N = 10 to 30, with `network.actor_network.action_head.mask_out_of_grid_fills=true` |
+
+At 10x10, `experiment=ppo_miniarc` with only the canvas changed gives the longer
+unmasked run. The masking comparison with default hyperparameters leaves out
+`experiment=`, uses N = 30 and `env.eval_scenario=Mini-split_val`, and seeds 1-5.
+
+The network and reward comparisons use the validation tasks
+(`env.eval_scenario=Mini-split_val`) and `system.lr=1e-3`:
+
+| Runs | Arguments |
+| --- | --- |
+| Standard network | `system=ppo/ff_ppo network=arc_deep_cnn system.actor_lr=1e-3 system.critic_lr=1e-3` in place of `system.lr` |
+| No LayerNorm | `network.torso.norm=none` |
+| Default starting values | `network.actor_network.action_head.submit_bias=0 network.critic_network.critic_head.bias_init=0` |
+| Sparse reward | `reward.similarity_weight=0` |
+
+The standard network is compared with the spatial one without LayerNorm and with
+default starting values, also at learning rate 3e-4, for 200M steps (`arch.total_timesteps=2e8
+arch.num_evaluation=20`, seeds 1-3). The others train for 800M steps
+(`arch.num_evaluation=80`, seeds 1-8). The ConceptARC comparison of LayerNorm uses
 
 ```text
-data/
-  ARC-AGI-1/
-  ConceptARC/
-  MiniARC/
+dataset=concept_arc env.scenario.name=Concept-split_train
+env.scenario.task_name=concept_split_train env.eval_scenario=Concept-split_val
+arch.total_num_envs=512 arch.num_eval_episodes=3072 arch.num_evaluation=25
+arch.total_timesteps=5e7 system.lr_schedule_timesteps=1e8
 ```
 
-The benchmark launcher uses ARC-AGI-1 subset configs from
-`configs/env/jaxarc/subsets/AGI1/` and ConceptARC groups discovered from
-`data/ConceptARC/corpus`.
+with the default learning rate and seeds 1-5.
 
-## Quick Checks
+## Hyperparameter search
 
-Check that Hydra can compose a baseline config:
+`configs/tuning.yaml` has the search spaces. Each stage writes a list of runs, one
+per line, for the same script:
 
 ```bash
-pixi run python run_experiment.py \
-  --config-name baseline_ff_ppo_mini_all_512k.yaml \
-  --cfg job
+pixi run python -m jaxarc_baselines.tuning stage1 ppo_miniarc
+sbatch --array=1-96 scripts/slurm_array.sh results/tuning/ppo_miniarc/stage1.txt
+pixi run python -m jaxarc_baselines.tuning stage2 ppo_miniarc
+sbatch --array=1-20 scripts/slurm_array.sh results/tuning/ppo_miniarc/stage2.txt
+pixi run python -m jaxarc_baselines.tuning select ppo_miniarc
 ```
 
-Check the DDQN network config:
+Each array has to finish before the next command. Set the partition and account for
+your cluster on the `sbatch` line.
+
+## Throughput
+
+Simulator speed with random actions, for JaxARC and for ARCLE:
 
 ```bash
-pixi run python run_experiment.py \
-  --config-name baseline_ff_ddqn_mini_all_512k.yaml \
-  --cfg job \
-  --package network
+pixi run python -m jaxarc_baselines.throughput --dataset mini --interface bbox --stack bare --powers 0-21 --out results/throughput.jsonl
+pixi run python -m jaxarc_baselines.throughput --backend arcle --dataset mini --powers 0-16 --out results/throughput.jsonl
 ```
 
-Preview the benchmark launcher without starting training:
+`--powers` gives the batch sizes, as powers of two. The 30x30 canvas is
+`--dataset concept`, with `--powers 0-19` for JaxARC on the GPU; `agi1` and `agi2` run
+ARC-AGI-1 and ARC-AGI-2 on the same canvas. The multi-GPU
+results use `--interface point --stack training` and larger batches (`--powers 14-23`
+for MiniARC, `12-20` for ConceptARC), split over the local GPUs with `--devices`. The
+8-GPU result adds up two nodes that each ran `--devices 4` on their own.
+
+ARCLE's asynchronous mode is `--mode async`. The appendix table that compares the two
+modes comes from `benchmarks/arcle_vs_jaxarc.py` in the JaxARC repository.
+
+A training run prints its own speed after each evaluation interval, as the actor's steps
+per second. The first interval includes compilation. The training speeds in the paper use
+seeds 1-3 with these settings, and scale the environments with the number of GPUs:
+
+| Dataset | Arguments |
+| --- | --- |
+| MiniARC | `system.lr=1e-3 arch.total_timesteps=1e8 arch.num_evaluation=10` |
+| ConceptARC | the ConceptARC data settings above, `arch.total_num_envs=512 arch.total_timesteps=1e7 arch.num_evaluation=5` |
+
+PPO training speed with the same agent, tasks and rewards in both environments:
 
 ```bash
-pixi run python scripts/launch_baseline_benchmarks.py \
-  --datasets agi1 \
-  --scenario-limit 1 \
-  --num-seeds 1 \
-  --algorithms ppo ddqn pqn reinforce \
-  --dry-run
+pixi run python -m jaxarc_baselines.matched_ppo configs/matched_ppo/miniarc.yaml \
+  --backend jaxarc --precision float32 --seed 42 --out results/matched_ppo.jsonl
 ```
 
-The dry run should report one job for each selected algorithm.
+The paper uses the three configs in `configs/matched_ppo/`, both precisions, and
+seeds 42, 13 and 123. ARCLE is pinned to 0.2.6.
 
-## Running Experiments
+## License
 
-Run a single baseline config:
-
-```bash
-pixi run python run_experiment.py \
-  --config-name baseline_ff_ppo_mini_all_512k.yaml \
-  hydra.job.chdir=false
-```
-
-Run the benchmark launcher over the configured ARC-AGI-1 and ConceptARC task
-sets:
-
-```bash
-pixi run python scripts/launch_baseline_benchmarks.py \
-  --algorithms ppo ddqn pqn reinforce \
-  --datasets all \
-  --num-seeds 5 \
-  --total-timesteps 10000000 \
-  --total-num-envs 512
-```
-
-The launcher writes results to:
-
-```text
-results/baseline_benchmarks/subset_baselines_10m_5seed/
-```
-
-It records scheduler state in `launcher_status.json`, job logs in
-`launcher_logs/`, and per-run summaries under `runs/`.
-
-Use `--retry-failed` to resume a run after fixing failed jobs.
-
-## Plotting
-
-After benchmark jobs finish, generate the comparison figures with:
-
-```bash
-pixi run python scripts/plot_baseline_benchmarks.py
-```
-
-The plotter reads `success_curve.csv` files under the benchmark results
-directory and writes figures to the corresponding `figures/` directory.
-
-## Notes
-
-- Full benchmark runs use seeds `0` through `4` by default.
-- The launcher uses point actions for larger-grid datasets.
-- Online Weights & Biases logging is disabled unless a W&B project is passed to
-  the launcher.
-- DDQN and PQN rely on the local Stoix submodule state in this repository. Keep
-  the submodule initialized when running those baselines.
+MIT. The Stoix submodule has its own licence, Apache 2.0. Code adapted from Stoix or
+ARCLE (also Apache 2.0) is marked where it appears.

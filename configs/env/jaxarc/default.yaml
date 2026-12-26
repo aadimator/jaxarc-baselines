@@ -1,29 +1,20 @@
-# --- JaxARC Environment Config for Stoix ---
-# This file is found via the `hydra.searchpath` in our main experiment config.
-
 env_name: jaxarc
 
-# Action representation mode: 'mask', 'point', or 'bbox'
-action:
-  mode: point
-
 scenario:
-  # Dataset selection supports multiple formats:
-  # - "Mini-all"           : All MiniARC tasks
-  # - "Mini-easy"          : Custom subset (defined in subsets/Mini/easy.yaml)
-  # - "Mini-{task_id}"     : Single specific task
-  # - "AGI1-easy"          : Custom subset (defined in subsets/AGI1/easy.yaml)
-  # - "AGI2-all"           : All ARC-AGI-2 tasks
-  # - "Concept-{concept}"  : Specific concept group
-  name: "AGI1-single_easy"
-  task_name: "agi1_single_easy"
+  name: Mini-split_train
+  task_name: mini_split_train
+eval_scenario: Mini-split_test
 
-# Observation wrappers to apply (for multi-channel input experiments)
+action:
+  mode: point # point, bbox or mask
+
 observation_wrappers:
-  answer_grid: true # Add answer grid as observation channel
-  input_grid: true # Add input grid as observation channel
-  contextual: true # Add contextual information (demo pairs)
+  answer_grid: true # false hides the target
+  input_grid: true
+  contextual: true # demonstration pairs
+
+# Runs every test input of the evaluation tasks equally often.
+eval_reset_fn:
+  _target_: jaxarc.evaluation.make_eval_reset_fn
 
 eval_metric: episode_return
-# eval_metric: solve_rate
-wrapper: null

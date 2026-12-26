@@ -1,16 +1,17 @@
-# CNN configuration optimized for ARC tasks
-# Deeper CNN with more channels for multi-channel grid processing
+# Standard CNN with a dense output layer, for comparison. Use with system=ppo/ff_ppo.
+# Adapted from Stoix's configs/network/cnn.yaml, with more and wider layers and
+# channels-last input.
 
 actor_network:
   pre_torso:
     _target_: stoix.networks.torso.CNNTorso
-    channel_sizes: [32, 64, 64, 64]  # Deeper with 4 conv layers
+    channel_sizes: [32, 64, 64, 64]
     kernel_sizes: [3, 3, 3, 3]
-    strides: [1, 1, 1, 1]  # No downsampling to preserve spatial structure
+    strides: [1, 1, 1, 1]
     use_layer_norm: False
     activation: silu
-    channel_first: True
-    hidden_sizes: [256, 256]  # Two dense layers
+    channel_first: False
+    hidden_sizes: [256, 256]
   action_head:
     _target_: stoix.networks.heads.CategoricalHead
 
@@ -22,7 +23,7 @@ critic_network:
     strides: [1, 1, 1, 1]
     use_layer_norm: False
     activation: silu
-    channel_first: True
+    channel_first: False
     hidden_sizes: [256, 256]
   critic_head:
     _target_: stoix.networks.heads.ScalarCriticHead

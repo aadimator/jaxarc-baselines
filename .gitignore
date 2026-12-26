@@ -198,4 +198,4 @@ Thumbs.db
 /wandb/
 /docs/
 /results/
-/slurm_logs/
+slurm-*.out

@@ -1,0 +1,26 @@
+# @package _global_
+# PPO on ConceptARC.
+
+defaults:
+  - override /dataset: concept_arc
+
+env:
+  scenario:
+    name: Concept-split_train
+    task_name: concept_split_train
+  eval_scenario: Concept-split_test
+
+arch:
+  total_num_envs: 512
+  total_timesteps: 1e8
+  num_evaluation: 20
+  num_eval_episodes: 3072 # 32 per test input
+
+system:
+  lr: 0.0013
+  ent_coef: 0.00132
+  vf_coef: 1.28
+  clip_eps: 0.109
+  gae_lambda: 0.881
+  epochs: 4
+  num_minibatches: 8

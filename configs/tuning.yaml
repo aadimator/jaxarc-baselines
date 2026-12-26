@@ -1,0 +1,74 @@
+# Hyperparameter search. Each search samples 32 configurations from its space.
+# Choices that set two hyperparameters at once are drawn as pairs.
+
+spaces:
+  ppo:
+    system.lr: {log_uniform: [1.0e-4, 3.0e-3]}
+    system.ent_coef: {log_uniform: [1.0e-3, 3.0e-2]}
+    system.vf_coef: {log_uniform: [0.1, 2.0]}
+    system.clip_eps: {uniform: [0.1, 0.3]}
+    system.gae_lambda: {uniform: [0.8, 0.99]}
+    system.epochs, system.num_minibatches: {choice: [[2, 8], [4, 8], [4, 16], [8, 16]]}
+  pqn:
+    system.q_lr: {log_uniform: [1.0e-4, 3.0e-3]}
+    system.training_epsilon: {log_uniform: [0.01, 0.2]}
+    system.exploration_fraction: {uniform: [0.1, 0.5]}
+    system.q_lambda: {uniform: [0.5, 0.95]}
+    system.rollout_length: {choice: [8, 16, 32]}
+    system.epochs, system.num_minibatches: {choice: [[1, 8], [2, 16], [4, 16]]}
+
+searches:
+  ppo_miniarc:
+    space: ppo
+    seed: 20261114
+    budget: 800_000_000
+    evaluations: 40
+    overrides: [experiment=ppo_miniarc, env.eval_scenario=Mini-split_val]
+  ppo_miniarc_hidden: # target hidden, first stage only
+    space: ppo
+    seed: 20261114
+    budget: 800_000_000
+    evaluations: 40
+    overrides:
+      - experiment=ppo_miniarc
+      - env.eval_scenario=Mini-split_val
+      - env.observation_wrappers.answer_grid=false
+  ppo_conceptarc:
+    space: ppo
+    seed: 20261129
+    budget: 100_000_000
+    evaluations: 20
+    overrides: [experiment=ppo_conceptarc, env.eval_scenario=Concept-split_val]
+  ppo_arc10:
+    space: ppo
+    seed: 20261215
+    budget: 800_000_000
+    evaluations: 40
+    overrides:
+      - experiment=ppo_arc10
+      - env.eval_scenario=AGI1-split10_val
+      - arch.num_eval_episodes=1248
+  ppo_arc15:
+    space: ppo
+    seed: 20261217
+    budget: 800_000_000
+    evaluations: 40
+    overrides:
+      - experiment=ppo_arc15
+      - env.eval_scenario=AGI1-split15_val
+      - arch.num_eval_episodes=1856
+  pqn_miniarc:
+    space: pqn
+    seed: 20261125
+    budget: 800_000_000
+    evaluations: 40
+    overrides: [experiment=pqn_miniarc, env.eval_scenario=Mini-split_val]
+  pqn_arc10:
+    space: pqn
+    seed: 20261216
+    budget: 800_000_000
+    evaluations: 40
+    overrides:
+      - experiment=pqn_arc10
+      - env.eval_scenario=AGI1-split10_val
+      - arch.num_eval_episodes=1248

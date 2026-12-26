@@ -1,0 +1,32 @@
+# 5x5, convolutional policy
+
+dataset: mini_arc
+task_ids:
+  - "Most_Common_color_l6ab0lf3xztbyxsu3p"
+
+grid_size: 5
+context_pairs: 5
+max_episode_steps: 100
+policy_architecture: spatial
+
+num_envs: 262144
+rollout_length: 4
+total_timesteps: 10485760
+
+learning_rate: 0.0003
+gamma: 0.99
+gae_lambda: 0.95
+clip_epsilon: 0.2
+value_coefficient: 0.5
+entropy_coefficient: 0.01
+max_grad_norm: 0.5
+epochs: 4
+num_minibatches: 128 # of 8192 samples
+
+reward:
+  step_penalty: -0.005
+  similarity_weight: 1.0
+  success_bonus: 10.0
+  failed_submit_penalty: -1.0
+
+log_interval_updates: 5
