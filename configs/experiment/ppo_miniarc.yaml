@@ -1,0 +1,11 @@
+# @package _global_
+# PPO on MiniARC.
+
+system:
+  lr: 0.000971
+  ent_coef: 0.00361
+  vf_coef: 1.24
+  clip_eps: 0.111
+  gae_lambda: 0.92
+  epochs: 2
+  num_minibatches: 8

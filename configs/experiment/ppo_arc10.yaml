@@ -1,0 +1,27 @@
+# @package _global_
+# PPO on the ARC-AGI-1 tasks that fit a 10x10 canvas.
+
+defaults:
+  - override /dataset: arc_agi_1
+
+dataset:
+  max_grid_height: 10
+  max_grid_width: 10
+
+env:
+  scenario:
+    name: AGI1-split10_train
+    task_name: agi1_split10_train
+  eval_scenario: AGI1-split10_test
+
+arch:
+  num_eval_episodes: 2816 # 32 per test input
+
+system:
+  lr: 0.00125
+  ent_coef: 0.00534
+  vf_coef: 0.382
+  clip_eps: 0.263
+  gae_lambda: 0.961
+  epochs: 4
+  num_minibatches: 8

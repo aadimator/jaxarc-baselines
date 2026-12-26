@@ -1,0 +1,8 @@
+# Potential-based shaping (Ng et al., 1999) with grid similarity as the potential:
+# similarity_weight * (gamma * next_similarity - similarity).
+shaping: potential
+gamma: ${system.gamma}
+step_penalty: 0.0
+success_bonus: 10.0
+unsolved_submission_penalty: 0.0
+similarity_weight: 1.0

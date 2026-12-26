@@ -1,0 +1,16 @@
+# The same torso with one Q-value per action. Use with system=q_learning/ff_pqn.
+
+torso:
+  _target_: jaxarc_baselines.spatial_network.SpatialTorso
+  channels: 64
+  num_blocks: 2
+  embed_dim: 8
+  dtype: bfloat16 # compute only; params and Q-values stay float32
+  norm: layer # layer or none
+
+actor_network:
+  pre_torso: ${network.torso}
+  action_head:
+    _target_: jaxarc_baselines.spatial_network.SpatialQHead
+    allowed_operations: ${action.allowed_operations}
+    hidden_size: 64

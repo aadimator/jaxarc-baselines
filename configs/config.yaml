@@ -1,0 +1,36 @@
+# Defaults for every run: PPO with the shared spatial network on MiniARC, with the
+# target visible. `experiment=<name>` applies the tuned settings of one benchmark.
+
+defaults:
+  - logger: logger
+  - arch: anakin
+  - system: ppo/ff_ppo_shared_torso
+  - network: arc_spatial_shared
+  - env: jaxarc/default
+  - dataset: mini_arc
+  - reward: pbrs
+  - action: raw
+  - _self_
+  - experiment: null
+
+hydra:
+  searchpath:
+    - file://stoix/stoix/configs
+    - pkg://jaxarc.conf
+
+arch:
+  total_num_envs: 2048
+  total_timesteps: 8e8
+  num_evaluation: 40
+  num_eval_episodes: 960 # 32 per test input
+  absolute_metric: false
+
+environment:
+  max_episode_steps: 150
+
+# Every episode starts from the input grid of a pair.
+grid_initialization:
+  demo_weight: 1.0
+  permutation_weight: 0.0
+  empty_weight: 0.0
+  random_weight: 0.0

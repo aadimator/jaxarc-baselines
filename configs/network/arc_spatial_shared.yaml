@@ -1,0 +1,26 @@
+# One torso shared by the policy and value heads. Use with system=ppo/ff_ppo_shared_torso.
+
+torso:
+  _target_: jaxarc_baselines.spatial_network.SpatialTorso
+  channels: 64
+  num_blocks: 2
+  embed_dim: 8
+  dtype: bfloat16 # compute only; params, logits and values stay float32
+  norm: layer # layer or none
+
+shared_network:
+  pre_torso: ${network.torso}
+
+actor_network:
+  action_head:
+    _target_: jaxarc_baselines.spatial_network.SpatialPolicyHead
+    allowed_operations: ${action.allowed_operations}
+    hidden_size: 64
+    submit_bias: 1.0 # starting bias of the Submit logit
+    mask_out_of_grid_fills: false # mask fills outside the working grid
+
+critic_network:
+  critic_head:
+    _target_: jaxarc_baselines.spatial_network.SpatialValueHead
+    hidden_size: 64
+    bias_init: -0.5 # starting value of the critic output

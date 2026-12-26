@@ -1,0 +1,15 @@
+# @package _global_
+# PQN on MiniARC.
+
+defaults:
+  - override /system: q_learning/ff_pqn
+  - override /network: arc_spatial_pqn
+
+system:
+  q_lr: 0.000109
+  training_epsilon: 0.107
+  exploration_fraction: 0.414
+  q_lambda: 0.536
+  rollout_length: 8
+  epochs: 2
+  num_minibatches: 16
