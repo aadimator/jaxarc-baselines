@@ -1,7 +1,7 @@
 # JaxARC Baselines
 
 PPO and PQN agents for [JaxARC](https://github.com/aadimator/JaxARC), with the
-configs and task splits used in the paper. Training runs on a fork of
+configs, task splits and hyperparameter search used in the paper. Training runs on a fork of
 [Stoix](https://github.com/EdanToledo/Stoix), included as a submodule. The fork adds
 PPO with a network shared by the policy and the value function
 (`ff_ppo_shared_torso.py`, adapted from Stoix's `ff_ppo.py`), and its PQN bootstraps
@@ -41,6 +41,12 @@ for seed in $(seq 1001 1020); do
   echo "experiment=ppo_miniarc arch.seed=$seed logger.base_exp_path=results/ppo_miniarc/seed$seed"
 done > runs.txt
 sbatch --array=1-20 scripts/slurm_array.sh runs.txt
+```
+
+This prints the mean exact match over the seeds and its 95% bootstrap interval:
+
+```bash
+pixi run python -m jaxarc_baselines.scores results/ppo_miniarc/*
 ```
 
 Without `experiment=`, a run uses PPO with its default hyperparameters on MiniARC.
@@ -83,6 +89,22 @@ arch.total_timesteps=5e7 system.lr_schedule_timesteps=1e8
 ```
 
 with the default learning rate and seeds 1-5.
+
+## Hyperparameter search
+
+`configs/tuning.yaml` has the search spaces. Each stage writes a list of runs, one
+per line, for the same script:
+
+```bash
+pixi run python -m jaxarc_baselines.tuning stage1 ppo_miniarc
+sbatch --array=1-96 scripts/slurm_array.sh results/tuning/ppo_miniarc/stage1.txt
+pixi run python -m jaxarc_baselines.tuning stage2 ppo_miniarc
+sbatch --array=1-20 scripts/slurm_array.sh results/tuning/ppo_miniarc/stage2.txt
+pixi run python -m jaxarc_baselines.tuning select ppo_miniarc
+```
+
+Each array has to finish before the next command. Set the partition and account for
+your cluster on the `sbatch` line.
 
 ## License
 
