@@ -1,7 +1,8 @@
 # JaxARC Baselines
 
 PPO and PQN agents for [JaxARC](https://github.com/aadimator/JaxARC), with the
-configs, task splits and hyperparameter search used in the paper. Training runs on a fork of
+configs, task splits and hyperparameter search used in the paper, and the
+throughput benchmarks against ARCLE. Training runs on a fork of
 [Stoix](https://github.com/EdanToledo/Stoix), included as a submodule. The fork adds
 PPO with a network shared by the policy and the value function
 (`ff_ppo_shared_torso.py`, adapted from Stoix's `ff_ppo.py`), and its PQN bootstraps
@@ -105,6 +106,44 @@ pixi run python -m jaxarc_baselines.tuning select ppo_miniarc
 
 Each array has to finish before the next command. Set the partition and account for
 your cluster on the `sbatch` line.
+
+## Throughput
+
+Simulator speed with random actions, for JaxARC and for ARCLE:
+
+```bash
+pixi run python -m jaxarc_baselines.throughput --dataset mini --interface bbox --stack bare --powers 0-21 --out results/throughput.jsonl
+pixi run python -m jaxarc_baselines.throughput --backend arcle --dataset mini --powers 0-16 --out results/throughput.jsonl
+```
+
+`--powers` gives the batch sizes, as powers of two. The 30x30 canvas is
+`--dataset concept`, with `--powers 0-19` for JaxARC on the GPU; `agi1` and `agi2` run
+ARC-AGI-1 and ARC-AGI-2 on the same canvas. The multi-GPU
+results use `--interface point --stack training` and larger batches (`--powers 14-23`
+for MiniARC, `12-20` for ConceptARC), split over the local GPUs with `--devices`. The
+8-GPU result adds up two nodes that each ran `--devices 4` on their own.
+
+ARCLE's asynchronous mode is `--mode async`. The appendix table that compares the two
+modes comes from `benchmarks/arcle_vs_jaxarc.py` in the JaxARC repository.
+
+A training run prints its own speed after each evaluation interval, as the actor's steps
+per second. The first interval includes compilation. The training speeds in the paper use
+seeds 1-3 with these settings, and scale the environments with the number of GPUs:
+
+| Dataset | Arguments |
+| --- | --- |
+| MiniARC | `system.lr=1e-3 arch.total_timesteps=1e8 arch.num_evaluation=10` |
+| ConceptARC | the ConceptARC data settings above, `arch.total_num_envs=512 arch.total_timesteps=1e7 arch.num_evaluation=5` |
+
+PPO training speed with the same agent, tasks and rewards in both environments:
+
+```bash
+pixi run python -m jaxarc_baselines.matched_ppo configs/matched_ppo/miniarc.yaml \
+  --backend jaxarc --precision float32 --seed 42 --out results/matched_ppo.jsonl
+```
+
+The paper uses the three configs in `configs/matched_ppo/`, both precisions, and
+seeds 42, 13 and 123. ARCLE is pinned to 0.2.6.
 
 ## License
 
